@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upsert local aistudio model overrides into an upstream models.json.
+"""Upsert local model overrides into an upstream models.json.
 
 The CLIProxyAPI catalog source is a *whole-file* replacement, so we always start
 from the freshly fetched upstream file and only add our own entries on top.
@@ -7,6 +7,7 @@ That keeps every other section byte-identical to upstream.
 
 If upstream already carries one of our IDs, the upstream entry wins unless
 --force is passed: the maintainers may have better metadata than we do.
+An override goes to the aistudio section unless it names another one in "_section".
 
 Usage:
     python3 upsert-models.py upstream.json models.json [--force]
@@ -16,7 +17,7 @@ import argparse
 import json
 import sys
 
-# Entries we maintain locally. Keep them in sync with
+# Entries we maintain locally. Keep the aistudio ones in sync with
 # https://github.com/router-for-me/models/pull/55 and /pull/56.
 OVERRIDES = [
     {
@@ -62,8 +63,33 @@ OVERRIDES = [
             "supportedOutputModalities": ["text"],
         },
     },
+    {
+        # Kimi K3.2 Flash is served by Kimi Code (model id k3.2-flash) but the entry is not in
+        # the upstream catalog yet. Identical to https://github.com/router-for-me/models/pull/123,
+        # so the upstream entry takes over unchanged once that merges.
+        "_section": "kimi",
+        "_anchor": "kimi-k3.1-pro-highspeed",
+        "entry": {
+            "id": "kimi-k3.2-flash",
+            "object": "model",
+            "created": 1797897600,
+            "owned_by": "moonshot",
+            "type": "kimi",
+            "display_name": "Kimi K3.2 Flash",
+            "description": "Kimi K3.2 Flash - Moonshot AI's fast, cost-efficient multimodal reasoning model with 1M context window",
+            "context_length": 1048576,
+            "max_completion_tokens": 65536,
+            "thinking": {
+                "zero_allowed": False,
+                "levels": ["low", "high", "max"],
+            },
+            "supportedInputModalities": ["text", "image", "video"],
+            "supportedOutputModalities": ["text"],
+        },
+    },
 ]
 
+# Section an override is added to unless it names one in "_section".
 SECTION = "aistudio"
 
 
@@ -88,11 +114,15 @@ def main():
     with open(args.src, encoding="utf-8") as fh:
         catalog = json.load(fh)
 
-    section = catalog.get(SECTION)
-    if not isinstance(section, list):
-        sys.exit(f"upstream catalog has no '{SECTION}' section; refusing to write")
-
+    sections = {}
     for item in OVERRIDES:
+        name = item.get("_section", SECTION)
+        if name not in sections:
+            section = catalog.get(name)
+            if not isinstance(section, list):
+                sys.exit(f"upstream catalog has no '{name}' section; refusing to write")
+            sections[name] = section
+        section = sections[name]
         entry = item["entry"]
         pos = index_of(section, entry["id"])
         if pos >= 0:
@@ -110,14 +140,15 @@ def main():
             section.append(entry)
         print(f"add    {entry['id']}")
 
+    # Sanity check before writing: CPA rejects duplicate IDs inside a section at load time.
+    for name, section in sections.items():
+        ids = [m["id"] for m in section]
+        if len(ids) != len(set(ids)):
+            sys.exit(f"duplicate model ids in {name} section after upsert; nothing written")
+        print(f"ok     {name}: {len(section)} entries")
+
     with open(args.dst, "w", encoding="utf-8") as fh:
         json.dump(catalog, fh, indent=2, ensure_ascii=False)
-
-    # Sanity check: CPA rejects duplicate IDs inside a section at load time.
-    ids = [m["id"] for m in section]
-    if len(ids) != len(set(ids)):
-        sys.exit("duplicate model ids in aistudio section after upsert")
-    print(f"ok     {SECTION}: {len(section)} entries")
 
 
 if __name__ == "__main__":
